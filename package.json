@@ -1,0 +1,104 @@
+{
+  "name": "adb-keep-alive",
+  "displayName": "ADB Keep Alive",
+  "description": "Keeps wireless ADB connections alive while you work in VS Code.",
+  "version": "0.1.0",
+  "publisher": "local",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.107.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "extensionKind": [
+    "ui"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./out/src/extension.js",
+  "files": [
+    "out/src/**/*",
+    "LICENSE",
+    "README.md",
+    "package.json"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "adbKeepAlive.toggle",
+        "title": "ADB Keep Alive: Toggle Session Override"
+      },
+      {
+        "command": "adbKeepAlive.start",
+        "title": "ADB Keep Alive: Start Service"
+      },
+      {
+        "command": "adbKeepAlive.stop",
+        "title": "ADB Keep Alive: Stop Service"
+      },
+      {
+        "command": "adbKeepAlive.clearRememberedDevices",
+        "title": "ADB Keep Alive: Clear Remembered Devices"
+      },
+      {
+        "command": "adbKeepAlive.openOutput",
+        "title": "ADB Keep Alive: Open Output"
+      },
+      {
+        "command": "adbKeepAlive.copyDiagnostics",
+        "title": "ADB Keep Alive: Copy Diagnostics"
+      }
+    ],
+    "configuration": {
+      "title": "ADB Keep Alive",
+      "properties": {
+        "adbKeepAlive.adbPath": {
+          "type": "string",
+          "default": "",
+          "description": "Optional absolute path to the adb executable."
+        },
+        "adbKeepAlive.keepAliveIntervalSeconds": {
+          "type": "number",
+          "default": 30,
+          "minimum": 5,
+          "description": "How often the extension sends a lightweight keep-alive command to approved wireless devices."
+        },
+        "adbKeepAlive.devicePollIntervalSeconds": {
+          "type": "number",
+          "default": 5,
+          "minimum": 2,
+          "description": "How often the extension refreshes the current adb device list."
+        },
+        "adbKeepAlive.showStatusBarWhenIdle": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show the status bar item even when the service is enabled but no wireless devices are currently being kept alive."
+        },
+        "adbKeepAlive.verboseLogging": {
+          "type": "boolean",
+          "default": true,
+          "description": "Write detailed ADB polling, state transition, and keep-alive diagnostics to the output channel."
+        },
+        "adbKeepAlive.revealOutputOnError": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically reveal the extension output channel when a new error is detected."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "tsc -p .",
+    "watch": "tsc -w -p .",
+    "test": "npm run compile && node --test out/test/**/*.test.js",
+    "package:vsix": "npm run compile && vsce package --allow-missing-repository"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.14",
+    "@types/vscode": "1.107.0",
+    "@vscode/vsce": "^3.7.1",
+    "typescript": "^5.8.2"
+  }
+}
