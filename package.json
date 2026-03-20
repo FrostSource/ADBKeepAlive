@@ -3,8 +3,22 @@
   "displayName": "ADB Keep Alive",
   "description": "Keeps wireless ADB connections alive while you work in VS Code.",
   "version": "0.1.0",
-  "publisher": "local",
+  "publisher": "frostsource",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/FrostSource/ADBKeepAlive.git"
+  },
+  "bugs": {
+    "url": "https://github.com/FrostSource/ADBKeepAlive/issues"
+  },
+  "icon": "media/icon.png",
+  "keywords": [
+    "adb",
+    "android",
+    "wireless debugging",
+    "developer tools"
+  ],
   "engines": {
     "vscode": "^1.107.0"
   },
@@ -20,6 +34,7 @@
   "main": "./out/src/extension.js",
   "files": [
     "out/src/**/*",
+    "media/icon.png",
     "LICENSE",
     "README.md",
     "package.json"
@@ -29,6 +44,10 @@
       {
         "command": "adbKeepAlive.toggle",
         "title": "ADB Keep Alive: Toggle Session Override"
+      },
+      {
+        "command": "adbKeepAlive.showMenu",
+        "title": "ADB Keep Alive: Show Status Menu"
       },
       {
         "command": "adbKeepAlive.start",
@@ -49,6 +68,10 @@
       {
         "command": "adbKeepAlive.copyDiagnostics",
         "title": "ADB Keep Alive: Copy Diagnostics"
+      },
+      {
+        "command": "adbKeepAlive.restartAdb",
+        "title": "ADB Keep Alive: Restart ADB Server"
       }
     ],
     "configuration": {
@@ -93,7 +116,8 @@
     "compile": "tsc -p .",
     "watch": "tsc -w -p .",
     "test": "npm run compile && node --test out/test/**/*.test.js",
-    "package:vsix": "npm run compile && vsce package --allow-missing-repository"
+    "package:vsix": "npm run compile && vsce package",
+    "publish:marketplace": "npm run compile && vsce publish"
   },
   "devDependencies": {
     "@types/node": "^22.13.14",

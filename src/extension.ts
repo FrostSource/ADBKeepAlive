@@ -15,6 +15,19 @@ import {
 
 let service: KeepAliveService | undefined;
 
+type StatusMenuAction =
+  | "toggle"
+  | "start"
+  | "stop"
+  | "restartAdb"
+  | "openOutput"
+  | "copyDiagnostics"
+  | "clearRemembered";
+
+interface StatusMenuItem extends vscode.QuickPickItem {
+  action: StatusMenuAction;
+}
+
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
   const outputChannel = vscode.window.createOutputChannel("ADB Keep Alive");
   const statusBar = vscode.window.createStatusBarItem(
@@ -23,7 +36,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     100
   );
   statusBar.name = "ADB Keep Alive";
-  statusBar.command = "adbKeepAlive.toggle";
+  statusBar.command = "adbKeepAlive.showMenu";
 
   let latestSnapshot: ServiceSnapshot = {
     state: {
@@ -93,6 +106,107 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   );
   const adb = new AdbClient(locator, runner, logger);
 
+  const restartAdb = async (): Promise<void> => {
+    try {
+      outputChannel.show(true);
+      logger.info("User requested an adb server restart.");
+      await adb.restartServer();
+      locator.invalidate();
+      await service?.refreshConfiguration();
+      await service?.pollOnce();
+      void vscode.window.showInformationMessage("ADB server restarted.");
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      logger.error(`ADB restart failed: ${message}`);
+      void vscode.window.showErrorMessage(`ADB restart failed: ${message}`);
+    }
+  };
+
+  const showStatusMenu = async (): Promise<void> => {
+    const snapshot = latestSnapshot;
+    const items: StatusMenuItem[] = [];
+
+    if (!snapshot.state.enabled) {
+      items.push({
+        label: "$(play) Start Service",
+        description: "Start monitoring and enable the session override",
+        action: "start"
+      });
+    } else {
+      items.push({
+        label: snapshot.sessionOverrideEnabled
+          ? "$(circle-slash) Disable Session Override"
+          : "$(play) Enable Session Override",
+        description: snapshot.sessionOverrideEnabled
+          ? "Stop forcing keep-alive for all wireless devices in this session"
+          : "Force keep-alive for all connected wireless devices in this session",
+        action: "toggle"
+      });
+      items.push({
+        label: "$(stop) Stop Service",
+        description: "Stop monitoring and clear active session approvals",
+        action: "stop"
+      });
+    }
+
+    items.push(
+      {
+        label: "$(debug-restart) Restart ADB Server",
+        description: "Kill and restart the adb server, then refresh device state",
+        action: "restartAdb"
+      },
+      {
+        label: "$(output) Open Output",
+        description: "Show the ADB Keep Alive output channel",
+        action: "openOutput"
+      },
+      {
+        label: "$(clippy) Copy Diagnostics",
+        description: "Copy current extension state and recent logs to the clipboard",
+        action: "copyDiagnostics"
+      },
+      {
+        label: "$(trash) Clear Remembered Devices",
+        description: "Forget all saved always-keep-alive approvals",
+        action: "clearRemembered"
+      }
+    );
+
+    const selection = await vscode.window.showQuickPick(items, {
+      title: "ADB Keep Alive",
+      placeHolder: "Choose an action"
+    });
+
+    switch (selection?.action) {
+      case "toggle":
+        await service?.toggle();
+        break;
+      case "start":
+        await service?.start();
+        break;
+      case "stop":
+        await service?.stop();
+        break;
+      case "restartAdb":
+        await restartAdb();
+        break;
+      case "openOutput":
+        outputChannel.show(true);
+        break;
+      case "copyDiagnostics":
+        await copyDiagnostics();
+        break;
+      case "clearRemembered":
+        await service?.clearRememberedDevices();
+        void vscode.window.showInformationMessage(
+          "ADB Keep Alive cleared all remembered device approvals."
+        );
+        break;
+      default:
+        break;
+    }
+  };
+
   const renderStatusBar = (snapshot: ServiceSnapshot): void => {
     latestSnapshot = snapshot;
     const presentation = buildStatusBarModel(
@@ -137,6 +251,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   context.subscriptions.push(
     outputChannel,
     statusBar,
+    vscode.commands.registerCommand("adbKeepAlive.showMenu", async () => {
+      await showStatusMenu();
+    }),
     vscode.commands.registerCommand("adbKeepAlive.toggle", async () => {
       await service?.toggle();
     }),
@@ -145,6 +262,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     }),
     vscode.commands.registerCommand("adbKeepAlive.stop", async () => {
       await service?.stop();
+    }),
+    vscode.commands.registerCommand("adbKeepAlive.restartAdb", async () => {
+      await restartAdb();
     }),
     vscode.commands.registerCommand("adbKeepAlive.clearRememberedDevices", async () => {
       await service?.clearRememberedDevices();

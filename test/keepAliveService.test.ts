@@ -47,7 +47,9 @@ class FakeAdb implements AdbFacade {
 class FakeNotifier implements Notifier {
   public readonly prompts: TrackedDevice[] = [];
   public readonly warnings: string[] = [];
+  public readonly warningKeys: string[] = [];
   public promptChoices: Array<PromptChoice | undefined> = [];
+  private readonly shownWarnings = new Set<string>();
 
   public async promptKeepAlive(
     device: TrackedDevice
@@ -56,9 +58,26 @@ class FakeNotifier implements Notifier {
     return this.promptChoices.shift();
   }
 
-  public showWarningOnce(_key: string, message: string): void {
-    if (!this.warnings.includes(message)) {
-      this.warnings.push(message);
+  public showWarningOnce(key: string, message: string): void {
+    if (this.shownWarnings.has(key)) {
+      return;
+    }
+
+    this.shownWarnings.add(key);
+    this.warningKeys.push(key);
+    this.warnings.push(message);
+  }
+
+  public clearWarningState(prefix?: string): void {
+    if (!prefix) {
+      this.shownWarnings.clear();
+      return;
+    }
+
+    for (const key of Array.from(this.shownWarnings)) {
+      if (key.startsWith(prefix)) {
+        this.shownWarnings.delete(key);
+      }
     }
   }
 }
@@ -226,6 +245,42 @@ test("service remembers a device and reconnects without prompting again", async 
   assert.deepEqual(adb.keepAliveCalls.slice(0, 2), [firstSerial, secondSerial]);
 });
 
+test("service promotes remembered fallback ids to serial ids after recovery", async () => {
+  const { adb, notifier, store, service } = createServiceHarness();
+  const firstSerial = "adb-phone-abc123._adb-tls-connect._tcp";
+  const secondSerial = "adb-phone-def456._adb-tls-connect._tcp";
+
+  adb.snapshots.push([makeWirelessDevice(firstSerial)]);
+  notifier.promptChoices = ["always"];
+
+  await service.initialize();
+  await flushAsync();
+
+  assert.equal(notifier.prompts.length, 1);
+  assert.equal(store.ids.length, 1);
+  assert.match(store.ids[0], /^mdns:/);
+
+  adb.snapshots.push([makeWirelessDevice(firstSerial)]);
+  adb.stableIds.set(firstSerial, "serial:pixel7");
+  await service.pollOnce();
+  await flushAsync();
+
+  assert.deepEqual(store.ids, ["serial:pixel7"]);
+
+  adb.snapshots.push([]);
+  await service.pollOnce();
+  await flushAsync();
+
+  adb.snapshots.push([makeWirelessDevice(secondSerial)]);
+  adb.stableIds.set(secondSerial, "serial:pixel7");
+  await service.pollOnce();
+  await flushAsync();
+
+  assert.equal(notifier.prompts.length, 1);
+  assert.equal(service.getSnapshot().state.activeDeviceCount, 1);
+  assert.ok(adb.keepAliveCalls.includes(secondSerial));
+});
+
 test("session override auto-starts new devices without prompting", async () => {
   const { adb, notifier, service } = createServiceHarness();
   const serial = "192.168.0.10:5555";
@@ -289,6 +344,30 @@ test("transient poll failures keep existing keepalive timers alive", async () =>
   assert.ok(
     logger.warns.some((message) => message.includes("Keeping 1 active keep-alive task"))
   );
+});
+
+test("same adb error can warn again after a successful recovery", async () => {
+  const { adb, notifier, service } = createServiceHarness();
+  adb.listError = new Error("adb missing");
+
+  await service.initialize();
+  await flushAsync();
+
+  await service.pollOnce();
+  await flushAsync();
+  assert.deepEqual(notifier.warnings, ["adb missing"]);
+
+  adb.listError = undefined;
+  adb.snapshots.push([]);
+  await service.pollOnce();
+  await flushAsync();
+  assert.equal(service.getSnapshot().state.lastError, undefined);
+
+  adb.listError = new Error("adb missing");
+  await service.pollOnce();
+  await flushAsync();
+
+  assert.deepEqual(notifier.warnings, ["adb missing", "adb missing"]);
 });
 
 test("missing adb surfaces an error snapshot and warning", async () => {

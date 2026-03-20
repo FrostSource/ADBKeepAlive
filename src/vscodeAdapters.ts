@@ -145,4 +145,17 @@ export class VSCodeNotifier implements Notifier {
         }
       });
   }
+
+  public clearWarningState(prefix?: string): void {
+    if (!prefix) {
+      this.shownWarnings.clear();
+      return;
+    }
+
+    for (const key of Array.from(this.shownWarnings)) {
+      if (key.startsWith(prefix)) {
+        this.shownWarnings.delete(key);
+      }
+    }
+  }
 }

@@ -17,11 +17,18 @@ interface ActiveKeepAliveTask {
   handle: DisposableHandle;
 }
 
+interface StableIdCacheEntry {
+  stableId: string;
+  isCanonical: boolean;
+}
+
+const ADB_ERROR_WARNING_PREFIX = "adb-error:";
+
 export class KeepAliveService {
   private readonly rememberedDeviceIds = new Set<string>();
   private readonly sessionApprovedDeviceIds = new Set<string>();
   private readonly dismissedUntilDisconnect = new Set<string>();
-  private readonly stableIdCacheByTransport = new Map<string, string>();
+  private readonly stableIdCacheByTransport = new Map<string, StableIdCacheEntry>();
   private readonly activeTasks = new Map<string, ActiveKeepAliveTask>();
 
   private currentDevices = new Map<string, TrackedDevice>();
@@ -55,6 +62,7 @@ export class KeepAliveService {
   public dispose(): void {
     this.deps.logger.info("Disposing ADB Keep Alive service.");
     this.disposed = true;
+    this.deps.notifier.clearWarningState(ADB_ERROR_WARNING_PREFIX);
     this.monitorHandle?.dispose();
     this.monitorHandle = undefined;
     this.stopAllKeepAliveTasks();
@@ -77,6 +85,7 @@ export class KeepAliveService {
     this.serviceEnabled = true;
     this.sessionOverrideEnabled = true;
     this.lastError = undefined;
+    this.deps.notifier.clearWarningState(ADB_ERROR_WARNING_PREFIX);
     this.restartMonitor();
     await this.pollOnce();
   }
@@ -86,6 +95,7 @@ export class KeepAliveService {
     this.serviceEnabled = false;
     this.sessionOverrideEnabled = false;
     this.lastError = undefined;
+    this.deps.notifier.clearWarningState(ADB_ERROR_WARNING_PREFIX);
     this.monitorHandle?.dispose();
     this.monitorHandle = undefined;
     this.connectedEligibleIds.clear();
@@ -150,6 +160,9 @@ export class KeepAliveService {
 
     try {
       const parsedDevices = await this.deps.adb.listDevices();
+      if (this.lastError) {
+        this.deps.notifier.clearWarningState(ADB_ERROR_WARNING_PREFIX);
+      }
       this.lastError = undefined;
       this.currentDevices = await this.buildTrackedDeviceMap(parsedDevices);
       this.deps.logger.debug(
@@ -182,7 +195,7 @@ export class KeepAliveService {
           `Keeping ${this.activeTasks.size} active keep-alive task(s) running despite the poll failure.`
         );
       }
-      this.deps.notifier.showWarningOnce(`adb-error:${message}`, message);
+      this.deps.notifier.showWarningOnce(`${ADB_ERROR_WARNING_PREFIX}${message}`, message);
     } finally {
       this.polling = false;
       this.emitState();
@@ -284,15 +297,21 @@ export class KeepAliveService {
     state: TrackedDevice["state"]
   ): Promise<string> {
     const cached = this.stableIdCacheByTransport.get(transportSerial);
-    if (cached) {
-      this.deps.logger.debug(`Using cached stable ID for ${transportSerial}: ${cached}`);
-      return cached;
+    if (cached?.isCanonical) {
+      this.deps.logger.debug(
+        `Using cached stable ID for ${transportSerial}: ${cached.stableId}`
+      );
+      return cached.stableId;
     }
 
-    let stableId: string | undefined;
+    const aliasStableId = fallbackStableIdFromTransport(transportSerial, connectionType);
+    let canonicalStableId: string | undefined;
     if (state === "device") {
       try {
-        stableId = await this.deps.adb.resolveStableId(transportSerial, connectionType);
+        canonicalStableId = await this.deps.adb.resolveStableId(
+          transportSerial,
+          connectionType
+        );
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         this.deps.logger.warn(
@@ -301,11 +320,120 @@ export class KeepAliveService {
       }
     }
 
-    stableId ??= fallbackStableIdFromTransport(transportSerial, connectionType);
-    this.stableIdCacheByTransport.set(transportSerial, stableId);
-    this.deps.logger.debug(`Stable ID for ${transportSerial}: ${stableId}`);
+    if (canonicalStableId) {
+      if (cached?.stableId && cached.stableId !== canonicalStableId) {
+        await this.promoteStableId(cached.stableId, canonicalStableId);
+      }
 
-    return stableId;
+      if (aliasStableId !== canonicalStableId) {
+        await this.promoteStableId(aliasStableId, canonicalStableId);
+      }
+
+      this.stableIdCacheByTransport.set(transportSerial, {
+        stableId: canonicalStableId,
+        isCanonical: true
+      });
+      this.deps.logger.debug(`Stable ID for ${transportSerial}: ${canonicalStableId}`);
+      return canonicalStableId;
+    }
+
+    const fallbackStableId = cached?.stableId ?? aliasStableId;
+    this.stableIdCacheByTransport.set(transportSerial, {
+      stableId: fallbackStableId,
+      isCanonical: false
+    });
+    this.deps.logger.debug(`Stable ID for ${transportSerial}: ${fallbackStableId}`);
+    return fallbackStableId;
+  }
+
+  private async promoteStableId(
+    fromStableId: string,
+    toStableId: string
+  ): Promise<void> {
+    if (fromStableId === toStableId) {
+      return;
+    }
+
+    const movedRememberedDevice = moveSetEntry(
+      this.rememberedDeviceIds,
+      fromStableId,
+      toStableId
+    );
+    const movedSessionApproval = moveSetEntry(
+      this.sessionApprovedDeviceIds,
+      fromStableId,
+      toStableId
+    );
+    const movedDismissal = moveSetEntry(
+      this.dismissedUntilDisconnect,
+      fromStableId,
+      toStableId
+    );
+    const movedConnectedEligible = moveSetEntry(
+      this.connectedEligibleIds,
+      fromStableId,
+      toStableId
+    );
+
+    const currentDevice = this.currentDevices.get(fromStableId);
+    if (currentDevice) {
+      const promotedDevice = {
+        ...currentDevice,
+        stableId: toStableId
+      };
+      const existing = this.currentDevices.get(toStableId);
+      if (!existing || shouldReplaceTrackedDevice(existing, promotedDevice)) {
+        this.currentDevices.set(toStableId, promotedDevice);
+      }
+      this.currentDevices.delete(fromStableId);
+    }
+
+    const activeTask = this.activeTasks.get(fromStableId);
+    if (activeTask) {
+      activeTask.device = {
+        ...activeTask.device,
+        stableId: toStableId
+      };
+
+      const existingTask = this.activeTasks.get(toStableId);
+      if (!existingTask) {
+        this.activeTasks.set(toStableId, activeTask);
+      } else {
+        activeTask.handle.dispose();
+      }
+
+      this.activeTasks.delete(fromStableId);
+    }
+
+    for (const [cachedTransport, cachedStableId] of Array.from(
+      this.stableIdCacheByTransport.entries()
+    )) {
+      if (cachedStableId.stableId !== fromStableId) {
+        continue;
+      }
+
+      this.stableIdCacheByTransport.set(cachedTransport, {
+        stableId: toStableId,
+        isCanonical: cachedStableId.isCanonical || toStableId.startsWith("serial:")
+      });
+    }
+
+    if (
+      movedRememberedDevice ||
+      movedSessionApproval ||
+      movedDismissal ||
+      movedConnectedEligible ||
+      currentDevice ||
+      activeTask
+    ) {
+      this.deps.logger.info(
+        `Promoted device identity from ${fromStableId} to ${toStableId}.`
+      );
+    }
+
+    if (movedRememberedDevice) {
+      await this.deps.store.save(Array.from(this.rememberedDeviceIds).sort());
+    }
   }
 
   private pruneDismissedIds(nextConnectedEligibleIds: ReadonlySet<string>): void {
@@ -484,4 +612,18 @@ function describeTrackedDevices(devices: ReadonlyMap<string, TrackedDevice>): st
     (device) => `${device.displayName} [${device.transportSerial}] state=${device.state} stableId=${device.stableId}`
   );
   return descriptions.join("; ") || "none";
+}
+
+function moveSetEntry(
+  values: Set<string>,
+  fromStableId: string,
+  toStableId: string
+): boolean {
+  if (!values.has(fromStableId)) {
+    return false;
+  }
+
+  values.delete(fromStableId);
+  values.add(toStableId);
+  return true;
 }

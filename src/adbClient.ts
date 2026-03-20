@@ -1,5 +1,4 @@
 import {
-  fallbackStableIdFromTransport,
   normalizeStableValue,
   parseAdbDevicesList
 } from "./core/deviceParser";
@@ -36,7 +35,7 @@ export class AdbClient implements AdbFacade {
 
   public async resolveStableId(
     transportSerial: string,
-    connectionType: ConnectionType
+    _connectionType: ConnectionType
   ): Promise<string | undefined> {
     const properties = ["ro.serialno", "ro.boot.serialno"];
 
@@ -67,13 +66,19 @@ export class AdbClient implements AdbFacade {
       }
     }
 
-    const fallback = fallbackStableIdFromTransport(transportSerial, connectionType);
-    this.logger.debug(`Falling back to transport-based stable ID for ${transportSerial}: ${fallback}`);
-    return fallback;
+    this.logger.debug(`No serial-based stable ID was available for ${transportSerial}.`);
+    return undefined;
   }
 
   public async sendKeepAlive(transportSerial: string): Promise<void> {
     await this.runAdb(["-s", transportSerial, "shell", "true"]);
+  }
+
+  public async restartServer(): Promise<void> {
+    this.logger.info("Restarting the adb server.");
+    await this.runAdb(["kill-server"]);
+    await this.runAdb(["start-server"]);
+    this.logger.info("ADB server restart completed.");
   }
 
   private async runAdb(args: readonly string[]): Promise<string> {

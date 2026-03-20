@@ -19,6 +19,7 @@ export interface AdbFacade {
 export interface Notifier {
   promptKeepAlive(device: TrackedDevice): Promise<PromptChoice | undefined>;
   showWarningOnce(key: string, message: string): void;
+  clearWarningState(prefix?: string): void;
 }
 
 export interface RememberedDeviceStore {
